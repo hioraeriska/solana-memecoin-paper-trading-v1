@@ -295,10 +295,10 @@ export function createStrategy(params: Params = DEFAULT_PARAMS): Strategy {
       for (const [mint, pos] of state.positions) {
         if (orders.length >= cap) break;
         if (selling.has(mint)) continue;
-        const c = coins.get(mint);
+        const coin = coins.get(mint);
         let h = held.get(mint);
         if (h === undefined) {
-          h = { openedSlot: state.slot, txPaid: tx, best: 0n, devSoldAtOpen: c?.devSold ?? false, tookTp1: false };
+          h = { openedSlot: state.slot, txPaid: tx, best: 0n, devSoldAtOpen: coin?.devSold ?? false, tookTp1: false };
           held.set(mint, h);
         }
         let mk = marks.get(mint);
@@ -329,38 +329,38 @@ export function createStrategy(params: Params = DEFAULT_PARAMS): Strategy {
           if (h.best * BPS >= basis * (BPS + BigInt(P.trailArmBps)) && value * BPS <= h.best * (BPS - BigInt(P.trailBps))) exit = true;
         }
         if (state.slot - h.openedSlot >= P.maxHold) exit = true;
-        if (c !== undefined) {
-          if (P.exitOnDevSell && c.devSold && !h.devSoldAtOpen) exit = true;
-          if (state.slot - c.lastTradeSlot >= P.staleSlots) exit = true;
-          if (flow(c, state.slot).net < -BigInt(P.exitFlowLamports)) exit = true;
+        if (coin !== undefined) {
+          if (P.exitOnDevSell && coin.devSold && !h.devSoldAtOpen) exit = true;
+          if (state.slot - coin.lastTradeSlot >= P.staleSlots) exit = true;
+          if (flow(coin, state.slot).net < -BigInt(P.exitFlowLamports)) exit = true;
         }
         if (!exit) continue;
         orders.push({ side: 'sell', mint, token_amount: pos.token_amount, max_slippage_bps: 10_000 });
         selling.add(mint);
-        if (c !== undefined) c.done = true;
+        if (coin !== undefined) coin.done = true;
       }
 
       // Entries and adds: only coins that proved buying demand.
       let free = state.freeCashLamports() - tx * BigInt(orders.length);
       let open = state.committedPositionCount();
-      for (const c of coins.values()) {
+      for (const coin of coins.values()) {
         if (orders.length >= cap) break;
-        if (c.done || c.complete) continue;
-        const age = state.slot - c.createSlot;
-        const isAdd = c.buysSent > 0;
+        if (coin.done || coin.complete) continue;
+        const age = state.slot - coin.createSlot;
+        const isAdd = coin.buysSent > 0;
         if (!isAdd && age > P.maxAge) {
-          c.done = true;
+          coin.done = true;
           continue;
         }
         if (age < P.minAge) continue;
         if (isAdd) {
-          if (c.buysSent > P.maxAdds) continue;
-          if (!state.positions.has(c.mint) || selling.has(c.mint) || hasPendingBuy(state, c.mint)) continue;
+          if (coin.buysSent > P.maxAdds) continue;
+          if (!state.positions.has(coin.mint) || selling.has(coin.mint) || hasPendingBuy(state, coin.mint)) continue;
         } else if (open >= state.hello.caps.max_open_positions) continue;
-        const curve = state.curves.get(c.mint);
+        const curve = state.curves.get(coin.mint);
         if (curve === undefined || curve.complete) continue;
-        if (c.devSold && P.skipDevSold) {
-          if (!isAdd) c.done = true;
+        if (coin.devSold && P.skipDevSold) {
+          if (!isAdd) coin.done = true;
           continue;
         }
         const vq = curve.virtual_quote_reserves;
@@ -368,45 +368,45 @@ export function createStrategy(params: Params = DEFAULT_PARAMS): Strategy {
         if (isAdd) {
           // A second tranche only while the surge is still alive and the price is
           // above the last buy's decision price.
-          if (state.slot - c.lastBuySlot < P.addDelay) continue;
-          if (vq * c.lastBuyVt * BPS < c.lastBuyVq * vt * BPS) continue;
-          if (flow(c, state.slot).net < BigInt(P.addMinFlowLamports)) continue;
-          const maxAdd = state.maxBuyLamports(c.mint);
+          if (state.slot - coin.lastBuySlot < P.addDelay) continue;
+          if (vq * coin.lastBuyVt * BPS < coin.lastBuyVq * vt * BPS) continue;
+          if (flow(coin, state.slot).net < BigInt(P.addMinFlowLamports)) continue;
+          const maxAdd = state.maxBuyLamports(coin.mint);
           const want = BigInt(P.addLamports);
           const amount = want < maxAdd ? want : maxAdd;
           if (amount < minBuy || free < amount + tx) continue;
-          orders.push({ side: 'buy', mint: c.mint, quote_lamports: amount, max_slippage_bps: P.buySlippageBps });
+          orders.push({ side: 'buy', mint: coin.mint, quote_lamports: amount, max_slippage_bps: P.buySlippageBps });
           free -= amount + tx;
-          c.buysSent += 1;
-          c.spentSent += amount;
-          c.lastBuyVq = vq;
-          c.lastBuyVt = vt;
-          c.lastBuySlot = state.slot;
+          coin.buysSent += 1;
+          coin.spentSent += amount;
+          coin.lastBuyVq = vq;
+          coin.lastBuyVt = vt;
+          coin.lastBuySlot = state.slot;
           continue;
         }
         // Surge filter: real money in, broad buyers, clean tape, modest run-up.
         const rq = curve.real_quote_reserves;
         if (rq < BigInt(P.minRealSol) || rq > BigInt(P.maxRealSol)) continue;
-        if (c.devBuy > BigInt(P.maxDevBuy)) continue;
-        if (c.buyers.size < P.minBuyers) continue;
-        if (c.bigSellBps > BigInt(P.maxBigSellBps)) continue;
-        const runup = (vq * c.vt0 * BPS) / (vt * c.vq0);
+        if (coin.devBuy > BigInt(P.maxDevBuy)) continue;
+        if (coin.buyers.size < P.minBuyers) continue;
+        if (coin.bigSellBps > BigInt(P.maxBigSellBps)) continue;
+        const runup = (vq * coin.vt0 * BPS) / (vt * coin.vq0);
         if (runup > BigInt(P.maxRunupBps) || runup < BigInt(P.minRunupBps)) continue;
-        const fl = flow(c, state.slot);
+        const fl = flow(coin, state.slot);
         if (fl.net < BigInt(P.minFlowLamports) || fl.buyers < P.minRecentBuyers) continue;
-        const room = stake - c.spentSent;
+        const room = stake - coin.spentSent;
         if (room < minBuy) continue;
-        const maxBuy = state.maxBuyLamports(c.mint);
+        const maxBuy = state.maxBuyLamports(coin.mint);
         const amount = room < maxBuy ? room : maxBuy;
         if (amount < minBuy) continue;
         if (free < amount + tx) continue;
-        orders.push({ side: 'buy', mint: c.mint, quote_lamports: amount, max_slippage_bps: P.buySlippageBps });
+        orders.push({ side: 'buy', mint: coin.mint, quote_lamports: amount, max_slippage_bps: P.buySlippageBps });
         free -= amount + tx;
-        c.buysSent += 1;
-        c.spentSent += amount;
-        c.lastBuyVq = vq;
-        c.lastBuyVt = vt;
-        c.lastBuySlot = state.slot;
+        coin.buysSent += 1;
+        coin.spentSent += amount;
+        coin.lastBuyVq = vq;
+        coin.lastBuyVt = vt;
+        coin.lastBuySlot = state.slot;
         open += 1;
       }
       return orders;
